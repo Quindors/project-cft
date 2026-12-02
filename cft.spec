@@ -15,6 +15,8 @@ block_cipher = None
 # Format: (source_path, dest_subdir_in_bundle)
 datas = [
     ('prompt-main.txt',   '.'),
+    # The cloud schema, served to the dashboard's Connect Supabase card.
+    ('supabase/schema.sql', 'supabase'),
 ]
 
 # The focus-dashboard production build, if build.ps1 staged it into ./dashboard.

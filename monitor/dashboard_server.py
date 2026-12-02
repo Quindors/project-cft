@@ -70,6 +70,22 @@ Endpoints:
                                    the user's account first), persists to the
                                    .env and starts the sync; 400 with a reason
                                    when the credentials don't check out
+    GET  /api/supabase          -> {configured, host, mirroring, checked,
+                                    problem} for the Connect Supabase card:
+                                   never the key. problem is the one thing to
+                                   fix, {message, fix, reason, missing}, with a
+                                   reason of unreachable | bad_key | empty |
+                                   behind | other (monitor/supa_connect.py)
+    GET  /api/supabase/schema   -> supabase/schema.sql as text, for the card's
+                                   "Copy setup SQL" button
+    POST /api/supabase          -> {url, key}: looks at the project with that
+                                   key (read-only) and, only if it carries
+                                   cft's tables, saves SUPABASE_URL,
+                                   SUPABASE_KEY and MIRROR_SUPABASE=1 to the
+                                   .env and starts mirroring at once; 400 with
+                                   what to fix otherwise, nothing saved
+    POST /api/supabase/check    -> looks at the connected project again now
+    POST /api/supabase/disconnect -> blanks the three settings
     POST /api/beeminder/live    -> leaves dry-run mode (BEEMINDER_DRY_RUN=0)
     POST /api/beeminder/disconnect -> blanks the Beeminder credentials
     POST /api/email-report      -> also answers {introduced: [...]}, the
@@ -576,6 +592,34 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_unexpected(e, "loading your projects' stocks")
             return
 
+        # The user's own Supabase project: whether one is connected and
+        # whether it is in a state cft can mirror to. Never includes the key.
+        if u.path == "/api/supabase":
+            try:
+                from monitor import supa_connect
+                self._send_json(supa_connect.status())
+            except Exception as e:
+                self._send_unexpected(e, "checking on your Supabase project")
+            return
+        if u.path == "/api/supabase/schema":
+            from monitor import supa_connect
+            text = supa_connect.schema_sql()
+            if text is None:
+                self._send_problem(
+                    "This copy of cft is missing its setup SQL.",
+                    "Get supabase/schema.sql from the project's page instead "
+                    "\u2014 it is the same file \u2014 or reinstall cft.", status=404)
+                return
+            body = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_cors()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         # Beeminder setup state, so the dashboard's setup card knows whether
         # to show itself. Never includes the token.
         if u.path == "/api/beeminder":
@@ -781,6 +825,9 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             "/api/project/delete": self._post_project_delete,
             "/api/stocks/ticker": self._post_stocks_ticker,
             "/api/stocks/settle": self._post_stocks_settle,
+            "/api/supabase": self._post_supabase,
+            "/api/supabase/check": self._post_supabase_check,
+            "/api/supabase/disconnect": self._post_supabase_disconnect,
             "/api/beeminder": self._post_beeminder,
             "/api/beeminder/live": self._post_beeminder_live,
             "/api/beeminder/disconnect": self._post_beeminder_disconnect,
@@ -1207,6 +1254,40 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self._send_json(problems.body(e), status=400)
             return
         self._send_json({"ok": True, **saved})
+
+    def _post_supabase(self, body) -> None:
+        """Connect the user's own Supabase project from the dashboard card.
+
+        The project is looked at first, with the key given and read-only
+        (monitor/supa_connect.check). A wrong address, a wrong key, the
+        secret key, or a project without cft's tables comes straight back as
+        a 400 saying what to do, and the .env is untouched. On success the
+        three settings persist next to the exe and mirroring starts at the
+        next flush, no restart needed.
+        """
+        from monitor import supa_connect
+
+        finding = supa_connect.connect(body.get("url"), body.get("key"))
+        if finding is not None:
+            self._send_json(finding.as_json(), status=400)
+            return
+        self._send_json({"ok": True, **supa_connect.status()})
+
+    def _post_supabase_check(self, body) -> None:
+        """Look at the connected project again right now (the card's "Check
+        again", pressed after running the setup SQL)."""
+        from monitor import supa_connect
+
+        supa_connect.check_now()
+        self._send_json({"ok": True, **supa_connect.status()})
+
+    def _post_supabase_disconnect(self, body) -> None:
+        """Forget the project: blanks the settings, stops the mirroring.
+        Nothing in the project itself is touched."""
+        from monitor import supa_connect
+
+        supa_connect.disconnect()
+        self._send_json({"ok": True, **supa_connect.status()})
 
     def _post_beeminder(self, body) -> None:
         """One-time Beeminder setup from the dashboard card.

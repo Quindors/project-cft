@@ -79,16 +79,20 @@ def _make_live_sink(settings: Settings):
     from monitor.local_sink import LocalSink
     local = LocalSink(settings=settings)
 
+    # The cloud half is built on demand, from whatever project the .env names
+    # at that moment: connecting one from the dashboard (monitor/supa_connect)
+    # starts the mirroring at the next flush, with no restart.
+    def _cloud_sink():
+        from dataclasses import replace
+        from monitor.config import SupabaseSettings
+        from monitor.supabase_sink import SupabaseSink
+        return SupabaseSink(settings=replace(settings, supabase=SupabaseSettings()))
+
     from monitor import supa_mirror
+    from monitor.dual_sink import DualSink
     if supa_mirror.enabled():
-        try:
-            from monitor.dual_sink import DualSink
-            from monitor.supabase_sink import SupabaseSink
-            print("[boot] Supabase mirroring ON (local is primary)")
-            return DualSink(local, SupabaseSink(settings=settings))
-        except Exception as e:
-            print(f"[boot] Supabase mirror unavailable ({e}); running local-only")
-    return local
+        print("[boot] Supabase mirroring ON (local is primary)")
+    return DualSink(local, mirror_factory=_cloud_sink)
 
 
 def _storage_init(box: dict, settings: Settings, *, want_writes: bool) -> None:

@@ -29,6 +29,22 @@ def enabled() -> bool:
 
 _client = None
 _client_lock = threading.Lock()
+# Bumped whenever the project changes (connected, reconnected, disconnected
+# from the dashboard), so anything holding a connection knows to rebuild it.
+_generation = 0
+
+
+def generation() -> int:
+    return _generation
+
+
+def reset() -> None:
+    """The Supabase settings in the environment just changed: drop the cached
+    client so the next call talks to the project that is configured now."""
+    global _client, _generation
+    with _client_lock:
+        _client = None
+        _generation += 1
 
 
 def _get_client():
@@ -213,6 +229,20 @@ def mirror_project_delete(project_id: int) -> None:
         sb.table("projects").delete().eq("id", project_id).execute()
 
     _run_async(f"project-delete-{project_id}", op)
+
+
+def mirror_categories(rows) -> None:
+    """Bulk upsert by name: the copy made when a project is first connected,
+    so the cloud starts with the categories this PC already has."""
+    if not enabled() or not rows:
+        return
+    payloads = [{"name": r["name"], "description": r.get("description") or "",
+                 "is_productive": r.get("is_productive")} for r in rows]
+
+    def op(sb):
+        sb.table("categories").upsert(payloads, on_conflict="name").execute()
+
+    _run_async(f"categories-backfill({len(payloads)})", op)
 
 
 def mirror_category_add(name: str, description: str, is_productive) -> None:
