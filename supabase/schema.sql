@@ -232,7 +232,9 @@ grant select on public.sessions_v to anon, authenticated, service_role;
 -- as live only while the monitor is reporting (a row in the last 90 seconds)
 -- and the session's own end is still ahead, so a PC that lost power can not
 -- leave the phone locked. Runs with the caller's rights: the policies above
--- apply.
+-- apply. Both lookups (today's rows, the newest row) are written so that
+-- idx_focus_logs_timestamp answers them: the anon role gets three seconds per
+-- request, and reading a year of history to count one day does not fit.
 create or replace function public.mobile_summary(tz text default 'UTC')
 returns jsonb
 language sql
@@ -245,7 +247,7 @@ as $$
   today as (
     select coalesce(nullif(trim(human_label), ''), category_name) as category_name
     from focus_logs, nowl
-    where (timestamp at time zone 'UTC') >= date_trunc('day', nowl.now_local)
+    where timestamp >= (date_trunc('day', nowl.now_local) at time zone 'UTC')
   ),
   cats as (
     select category_name, count(*)::int as samples
@@ -278,7 +280,7 @@ as $$
   )
   select jsonb_build_object(
     'today_samples', (select count(*)::int from today),
-    'categories', (select coalesce(jsonb_agg(jsonb_build_object('name', category_name, 'samples', samples) order by samples desc), '[]'::jsonb) from cats),
+    'categories', (select coalesce(jsonb_agg(jsonb_build_object('name', category_name, 'samples', samples) order by samples desc, category_name), '[]'::jsonb) from cats),
     'last_seen', (select wall from latest),
     'last_category', (select category_name from latest),
     'monitor_online', (select is_online from online),
